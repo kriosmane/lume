@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [ -f "$ROOT/.env.docker" ]; then
+  set -a
+  source "$ROOT/.env.docker"
+  set +a
+fi
+
+export WWWUSER="${WWWUSER:-$(id -u)}"
+export WWWGROUP="${WWWGROUP:-$(id -g)}"
+
+docker compose --env-file "$ROOT/.env.docker" run --rm composer "$@"

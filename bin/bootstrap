@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [ ! -f "$ROOT/.env.docker" ]; then
+  cp "$ROOT/.env.docker.example" "$ROOT/.env.docker"
+  echo "Created .env.docker"
+fi
+
+if [ ! -f "$ROOT/.env" ]; then
+  cp "$ROOT/.env.example" "$ROOT/.env"
+  echo "Created .env"
+fi
+
+echo "Bootstrap completed."
+echo "Next steps:"
+echo "  1) bin/sail composer install"
+echo "  2) bin/dev up -d"
+echo "  3) run the application commands you need (artisan, migrate, npm, etc.)"

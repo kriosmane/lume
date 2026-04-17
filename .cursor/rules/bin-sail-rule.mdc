@@ -1,0 +1,7 @@
+---
+description: 
+alwaysApply: true
+---
+
+If you need to run commands with `php`, `artisan`, `composer`, or `npm`, always run them through `bin/sail`.
+Example: use `bin/sail php artisan migrate` instead of `php artisan migrate`.

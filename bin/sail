@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [ -f "$ROOT/.env.docker" ]; then
+  set -a
+  source "$ROOT/.env.docker"
+  set +a
+fi
+
+export WWWUSER="${WWWUSER:-$(id -u)}"
+export WWWGROUP="${WWWGROUP:-$(id -g)}"
+
+COMPOSE=(docker compose --env-file "$ROOT/.env.docker")
+
+if [ $# -eq 0 ]; then
+  "${COMPOSE[@]}" ps
+  exit 0
+fi
+
+if [ "$1" = "composer" ]; then
+  shift
+  "${COMPOSE[@]}" run --rm composer "$@"
+  exit 0
+fi
+
+case "$1" in
+  up|down|start|stop|restart|ps|logs|build|pull|push|config|images|top|events|port|run|exec)
+    "${COMPOSE[@]}" "$@"
+    exit 0
+    ;;
+esac
+
+if [ "$1" = "artisan" ]; then
+  shift
+  COMMAND=(php artisan "$@")
+else
+  COMMAND=("$@")
+fi
+
+if "${COMPOSE[@]}" ps --services --status running | grep -qx "laravel.test"; then
+  "${COMPOSE[@]}" exec laravel.test "${COMMAND[@]}"
+  exit 0
+fi
+
+"${COMPOSE[@]}" run --rm --service-ports laravel.test "${COMMAND[@]}"

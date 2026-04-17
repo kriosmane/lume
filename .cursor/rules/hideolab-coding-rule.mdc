@@ -1,0 +1,706 @@
+---
+description: 
+alwaysApply: true
+---
+
+# Hideolab Coding Guidelines — PHP 8.x / Laravel 12+
+
+These rules are mandatory for all new code. Legacy code must be progressively aligned during refactoring.
+
+---
+
+## 1. Service Pattern — Separation of Concerns
+
+Controllers must remain thin. All business logic, orchestration, and data access must live in Service classes under `app/Services/`.
+
+**Controllers must NEVER contain:**
+- Business logic or domain rules
+- Direct Eloquent queries or DB calls
+- Complex data transformation logic
+
+**Naming:** `UserService.php`, `OrderService.php`, `InvoiceService.php`
+
+```php
+// WRONG — logic in controller
+public function activate(int $id): JsonResponse
+{
+    $user = User::find($id);
+    $user->status = true;
+    $user->save();
+    Mail::to($user)->send(new WelcomeMail($user));
+    return response()->json(['message' => 'User activated']);
+}
+
+// CORRECT — delegate to service
+public function __construct(private readonly UserService $userService) {}
+
+public function activate(int $id): UserResource
+{
+    $activatedUser = $this->userService->activate($id);
+    return new UserResource($activatedUser);
+}
+```
+
+---
+
+## 2. Eloquent Scopes — No Raw Queries in Services
+
+Never write raw query conditions inline in Services. All filtering must be encapsulated in Eloquent scopes on the Model.
+
+**Forbidden:**
+```php
+User::where('status', true)->where('role', 'admin')->get(); // in Services
+```
+
+**Required:**
+```php
+User::active()->admin()->get(); // scope defined on the Model
+```
+
+Define scopes on the Model:
+```php
+public function scopeActive(Builder $query): Builder
+{
+    return $query->where('status', true);
+}
+```
+
+> Raw queries are only acceptable for complex reporting queries that cannot be expressed as scopes. They must be clearly commented and justified.
+
+---
+
+## 3. N+1 Query Problem — Eager Loading
+
+**Rules:**
+- Always use `with()` when accessing relationships on a collection
+- Never access a relationship inside a `foreach` or loop without eager loading
+- Use `loadMissing()` as a safety net when unsure
+- In local dev, use `Model::preventLazyLoading(!app()->isProduction())` in `AppServiceProvider`
+
+```php
+// WRONG — N+1
+$orders = Order::all();
+foreach ($orders as $order) {
+    echo $order->user->name; // 1 query per order
+}
+
+// CORRECT — 2 queries total
+$orders = Order::with('user')->get();
+foreach ($orders as $order) {
+    echo $order->user->name; // no extra query
+}
+
+// Nested eager loading
+$orders = Order::with(['user', 'items.product'])->get();
+
+// Conditional eager loading
+$orders = Order::with(['user' => fn ($q) => $q->select('id', 'name', 'email')])->get();
+```
+
+The Service is responsible for returning fully loaded data. Controllers and Resources must never trigger additional queries.
+
+---
+
+## 4. PHP 8.x Standards
+
+Writing PHP 7-style code in a PHP 8 project is not acceptable.
+
+### 4.1 Typed Properties & Return Types
+
+Every class property must be explicitly typed. Every method must declare its return type, including `void`.
+
+```php
+// WRONG
+public $total;
+public function calculate() { }
+
+// CORRECT
+public float $total;
+public function calculate(): float { }
+```
+
+### 4.2 Readonly Properties
+
+Use `readonly` for constructor-injected dependencies and immutable values.
+
+```php
+public function __construct(
+    private readonly UserRepository $repository,
+    private readonly MailService $mailService,
+) {}
+```
+
+### 4.3 `match` Instead of `switch`
+
+```php
+// WRONG
+switch ($status) {
+    case 'active': $label = 'Active'; break;
+    default: $label = 'Unknown';
+}
+
+// CORRECT
+$label = match($status) {
+    'active' => 'Active',
+    'banned' => 'Banned',
+    default  => 'Unknown',
+};
+```
+
+### 4.4 Nullsafe Operator
+
+```php
+// WRONG
+if ($user !== null) {
+    $city = $user->address ? $user->address->city : null;
+}
+
+// CORRECT
+$city = $user?->address?->city;
+```
+
+---
+
+## 5. Laravel Conventions
+
+### 5.1 PHP Attributes — `#[ObservedBy]`, `#[ScopedBy]`
+
+Register Observers and global scopes directly on the Model using PHP 8 Attributes.
+
+```php
+// WRONG — in AppServiceProvider
+User::observe(UserObserver::class);
+
+// CORRECT — on the Model
+#[ObservedBy(UserObserver::class)]
+#[ScopedBy(ActiveScope::class)]
+class User extends Model { }
+```
+
+### 5.2 Form Requests — Validation
+
+Validation must never happen inside a Controller. Every endpoint that accepts input must use a dedicated `FormRequest` in `app/Http/Requests/`.
+
+```php
+// WRONG
+$request->validate(['name' => 'required|string']);
+
+// CORRECT
+public function store(StoreUserRequest $request): UserResource
+{
+    $newUser = $this->userService->create($request->validated());
+    return new UserResource($newUser);
+}
+```
+
+### 5.3 Route Model Binding
+
+Never call `findOrFail` manually in a Controller.
+
+```php
+// WRONG
+public function show(int $id): UserResource
+{
+    $user = User::findOrFail($id);
+    return new UserResource($user);
+}
+
+// CORRECT
+public function show(User $user): UserResource
+{
+    return new UserResource($user);
+}
+```
+
+---
+
+## 6. Controllers — Return Resources
+
+Controllers must always return structured responses using Laravel API Resources.
+
+**Rules:**
+- Single resource: `return new UserResource($user)`
+- Collection: `return UserResource::collection($users)` or a dedicated `UserCollection`
+- **Never** return a raw Eloquent model or `response()->json($user)` with raw model data
+
+---
+
+## 7. Naming Conventions
+
+### Variables
+- **Forbidden as final names:** `$data`, `$array`, `$result`, `$temp`, `$obj`, `$item`, `$val`
+- Names must describe what they hold: `$activeUsers`, `$pendingInvoices`
+
+### Methods
+- Must be in **English** with a clear action verb
+- `camelCase` format mandatory
+
+| Wrong | Correct |
+|---|---|
+| `utentiAttivi()` | `getActiveUsers()` |
+| `process()` | `processMonthlyInvoices()` |
+| `doIt()` | `suspendExpiredSubscriptions()` |
+| `check()` | `hasVerifiedEmail()` |
+
+### Naming Summary
+
+| Element | Convention | Example |
+|---|---|---|
+| Classes | PascalCase | `UserService`, `OrderController` |
+| Methods | camelCase | `getActiveUsers()`, `sendInvoice()` |
+| Variables | camelCase (descriptive) | `activeUsers`, `pendingInvoices` |
+| Constants | UPPER_SNAKE_CASE | `MAX_RETRY_ATTEMPTS` |
+| Services | `<Entity>Service` | `UserService`, `PaymentService` |
+| Observers | `<Entity>Observer` | `UserObserver`, `OrderObserver` |
+| Form Requests | `<Action><Entity>Request` | `StoreUserRequest`, `UpdateOrderRequest` |
+| Resources | `<Entity>Resource` | `UserResource`, `OrderResource` |
+
+---
+
+## 8. PHPDoc — Documentation Standards
+
+Every class and every method must be preceded by a PHPDoc block written in **English**. No exceptions.
+
+**Rules:**
+- Every new class must have a PHPDoc describing its responsibility
+- Every new method must have a PHPDoc
+- PHPDoc must be written in English
+- All parameters documented with `@param`
+- Return type documented with `@return` when applicable
+- Use `@throws` when the method can throw an exception
+
+```php
+/**
+ * Handles all business logic related to user account management.
+ */
+class UserService
+{
+    /**
+     * Find and return all active users belonging to a specific role.
+     *
+     * @param string $role  The role slug (e.g. 'admin', 'editor').
+     * @param int    $limit Maximum number of results to return.
+     * @return Collection<int, User>
+     * @throws InvalidArgumentException When an unknown role slug is provided.
+     */
+    public function getActiveUsersByRole(string $role, int $limit = 50): Collection
+    {
+        // ...
+    }
+}
+```
+
+> There is no method "too simple to document". `@param` and `@return` are always required.
+
+---
+
+## 9. Enums — Migrations & Database Design
+
+Any column representing a finite set of values (`status`, `type`, `role`, `state`, `priority`, `category`, `visibility`) must be a database `ENUM` backed by a PHP 8.1 Enum class. Using a plain `varchar` or `string` is **not allowed**.
+
+**Rules:**
+- Enum class must live in `app/Enums/` and be named after the concept
+- Models must cast the column to the Enum class
+- Business logic must always reference the Enum case, never a raw string
+
+```php
+// app/Enums/OrderStatus.php
+enum OrderStatus: string
+{
+    case Pending   = 'pending';
+    case Confirmed = 'confirmed';
+    case Shipped   = 'shipped';
+    case Delivered = 'delivered';
+    case Cancelled = 'cancelled';
+
+    public function label(): string
+    {
+        return match($this) {
+            self::Pending   => 'Pending',
+            self::Confirmed => 'Confirmed',
+            self::Shipped   => 'Shipped',
+            self::Delivered => 'Delivered',
+            self::Cancelled => 'Cancelled',
+        };
+    }
+}
+
+// Migration
+$table->enum('status', array_column(OrderStatus::cases(), 'value'))
+      ->default(OrderStatus::Pending->value);
+
+// Model cast
+protected $casts = ['status' => OrderStatus::class];
+
+// WRONG — magic string
+Order::where('status', 'pending')->get();
+
+// CORRECT — Enum case
+Order::where('status', OrderStatus::Pending)->get();
+```
+
+---
+
+## 10. Caching — Project System and Conventions
+
+The project uses a **tenant-scoped** cache system (per team/workspace) with two complementary mechanisms. Cache is **always `rememberForever`** — there is no TTL. Invalidation happens explicitly via Model Observers.
+
+---
+
+### 10.1 The `HasCache` Trait — Invalidation via Observer
+
+Every Model with cached data uses the `HasCache` trait and declares a `$cache_prefixes` property. Observers call `$model->clearCache()` on every mutation event.
+
+**Model setup:**
+```php
+use App\Traits\HasCache;
+
+class Facility extends Model
+{
+    use HasCache;
+
+    /**
+     * Cache key prefixes managed by this model.
+     * All keys starting with these prefixes will be cleared on mutation.
+     *
+     * @var array<string>
+     */
+    protected array $cache_prefixes = [
+        'facilities:',
+        'facility:',
+    ];
+
+    /**
+     * Return the tenant-scoped tracking key prefix.
+     */
+    public function getTrackingKeyPrefix(): string
+    {
+        return 'team:' . $this->team_id . ':';
+    }
+}
+```
+
+**Observer using the trait:**
+```php
+class FacilityObserver
+{
+    public function created(Facility $facility): void
+    {
+        $facility->clearCache();
+    }
+
+    public function updated(Facility $facility): void
+    {
+        $facility->clearCache();
+    }
+
+    public function deleted(Facility $facility): void
+    {
+        $facility->clearCache();
+    }
+
+    public function restored(Facility $facility): void
+    {
+        $facility->clearCache();
+    }
+
+    public function forceDeleted(Facility $facility): void
+    {
+        $facility->clearCache();
+    }
+}
+```
+
+**How it works internally:** `clearCache()` reads all keys registered in `team:{id}:cache_keys`, filters those matching any declared prefix, and calls `Cache::forget()` on each one.
+
+---
+
+### 10.2 Global Cache Helper Functions (app/Helpers/Partials/cache.php)
+
+The project exposes global helper functions for reading and writing cache. **Never use `Cache::remember()` or `Cache::put()` directly in Services** — use the helpers below.
+
+#### Team-scoped cache (tracking array)
+
+```php
+// WRITE — stores cache and registers the key in the team tracking array
+cacheWithTracking(int $team_id, string $key, closure $closure): mixed
+
+// READ/WRITE — uses Cache::tags() scoped to the workspace
+getFromTeamCache(int $workspace_id, string $tag, string $key, closure $closure): mixed
+
+// INVALIDATE — removes a single key and updates the tracking array
+forgetWithTracking(int $team_id, string $key): void
+
+// INVALIDATE ALL — clears every cached key for the given team
+clearTeamCache(int $team_id): void
+```
+
+#### Workspace-scoped cache
+
+```php
+cacheWithWorkspaceTracking(int $workspace_id, string $key, closure $closure): mixed
+forgetWithWorkspaceTracking(int $workspace_id, string $key): void
+clearWorkspaceCache(int $workspace_id): void
+```
+
+---
+
+### 10.3 Service Pattern
+
+```php
+class UserService
+{
+    /**
+     * Get a paginated list of team users, from cache when available.
+     *
+     * @param Request $request
+     * @param int     $team_id
+     * @return LengthAwarePaginator
+     */
+    public function getList(Request $request, int $team_id): LengthAwarePaginator
+    {
+        $key = 'users:' . $request->fullUrl(); // unique key per URL + query params
+
+        return cacheWithTracking($team_id, $key, function () use ($request, $team_id) {
+            return $this->repository->list($request, $team_id)->paginate(
+                get_pagination($request)
+            );
+        });
+    }
+}
+```
+
+**Cache key naming:**
+
+| Pattern | Example | Use case |
+|---|---|---|
+| `entity:fullUrl` | `users:https://app.test/api/users?page=1` | Filtered / paginated list |
+| `entity:{id}` | `facility:42` | Single record |
+| `entity:{id}:relation` | `users:42:orders` | Related data for a record |
+| `entity:qualifier` | `facilities:active` | Filtered subset |
+
+---
+
+### 10.4 Mandatory Rules
+
+- **Never use `Cache::remember()` or `Cache::put()` directly** in Services — always use the global helpers (`cacheWithTracking`, `getFromTeamCache`, etc.)
+- **No hardcoded TTL** — cache is `rememberForever`, invalidated by Observers on mutation
+- **Every Model with cached data** must use `HasCache`, declare `$cache_prefixes`, and override `getTrackingKeyPrefix()` to return `'team:{team_id}:'`
+- **Observers must cover all events**: `created`, `updated`, `deleted`, `restored`, `forceDeleted`
+- **Cache keys** must be descriptive and include all parameters that make them unique (typically `$request->fullUrl()`)
+- **Cache invalidation** is always the responsibility of the Observer, never the Service or Controller
+- **For cache debugging** use `Log::channel('cache')->info()` — never `dd()` or `dump()`
+
+---
+
+## 11. Query Filters — QueryFilter & HasFilters
+
+The project uses a dedicated filter system to handle query filtering, sorting, and searching from HTTP request parameters. **Never apply raw inline filters in Services or Controllers** — always use the filter classes.
+
+---
+
+### 11.1 Architecture Overview
+
+| Component | Location | Role |
+|---|---|---|
+| `QueryFilter` | `app/Http/Filters/V2/QueryFilter.php` | Abstract base class — provides `apply()`, sorting, date filtering, search |
+| `<Entity>Filter` | `app/Http/Filters/V2/` | Concrete filter — declares sortable/searchable fields and filter methods |
+| `HasFilters` trait | `app/Traits/V2/HasFilters.php` | Adds `scopeFilter()` to Eloquent models |
+
+---
+
+### 11.2 The `HasFilters` Trait — Add to Every Filterable Model
+
+Every Model that is queried through a filter class must use the `HasFilters` trait. This exposes the `filter()` Eloquent scope, which delegates to `QueryFilter::apply()`.
+
+```php
+use App\Traits\V2\HasFilters;
+
+class Facility extends Model
+{
+    use HasFilters;
+    // ...
+}
+```
+
+Without this trait, calling `->filter($filters)` on the model query will throw an error.
+
+---
+
+### 11.3 Creating a Filter Class
+
+Create a new filter by extending `QueryFilter` in `app/Http/Filters/V2/`. Name it `<Entity>Filter`.
+
+```php
+namespace App\Http\Filters\V2;
+
+use Illuminate\Database\Eloquent\Builder;
+
+/**
+ * Handles query filtering, sorting, and searching for the Facility model.
+ */
+class FacilityFilter extends QueryFilter
+{
+    /**
+     * Allowed sortable fields. Map request param name to DB column name.
+     * For simple cases, use a plain list; for aliases, use key => value.
+     *
+     * @var array<string, string>
+     */
+    protected $sortables = [
+        'name'       => 'name',
+        'capacity'   => 'capacity',
+        'created_at' => 'created_at',
+    ];
+
+    /**
+     * Fields searched when the `search` query parameter is present.
+     * Use dot notation for related model fields (e.g. 'user.email').
+     *
+     * @var array<string>
+     */
+    protected $searchables = [
+        'name',
+        'code',
+        'building',
+    ];
+
+    /**
+     * Filter by base IDs (comma-separated or array).
+     *
+     * @param  array|string  $baseIds
+     */
+    public function base(array|string $baseIds): Builder
+    {
+        return $this->builder->whereIn('base_id', $this->normalizeToArray($baseIds));
+    }
+
+    /**
+     * Filter by associated tag IDs.
+     *
+     * @param  array|string  $tagIds
+     */
+    public function tags(array|string $tagIds): Builder
+    {
+        return $this->builder->whereHas('tags', function ($query) use ($tagIds) {
+            $query->whereIn('tags.id', $this->normalizeToArray($tagIds));
+        });
+    }
+}
+```
+
+**Rules for filter methods:**
+- Each public method name must match the request parameter name exactly (e.g. `base` handles `?base=1,2`)
+- Methods receive the raw parameter value and must return `Builder`
+- Use `$this->normalizeToArray()` to handle both comma-separated strings and arrays
+- Methods are called automatically by `apply()` — only if the parameter is present and non-empty
+
+---
+
+### 11.4 Built-in QueryFilter Features
+
+**Sorting** — via `?sort=name,-created_at` (prefix `-` for descending):
+```php
+protected $sortables = [
+    'name'       => 'name',           // simple column
+    'user.email' => 'user.email',     // nested relation — auto-join
+    'tags.count' => 'tags.count',     // count relation — uses withCount()
+];
+```
+
+**Search** — via `?search=foo`, applied as `LIKE %foo%` across all `$searchables`:
+```php
+protected $searchables = [
+    'name',
+    'code',
+    'user.email', // dot notation triggers orWhereHas()
+];
+```
+
+**Date filtering** — via `?date[between]=2025-01-01,2025-12-31`. Requires defining `$dateColumns`:
+```php
+protected $dateColumns = [
+    'start_date' => 'start_date', // DB column for range start
+    'end_date'   => 'end_date',   // DB column for range end
+];
+// Supported operations: between, before, after, on, not_between
+```
+
+**Include relationships** — implement an `include()` method with an explicit allowlist:
+```php
+public function include(): Builder
+{
+    $allowed = ['tags', 'base', 'address'];
+    $requested = explode(',', $this->request->get('include', ''));
+    $valid = array_intersect($requested, $allowed);
+
+    return $this->builder->with($valid);
+}
+```
+
+---
+
+### 11.5 Using the Filter in a Controller
+
+Instantiate the filter with `request()` and pass it to `->filter()` on the query. The Controller is responsible for creating the filter instance and passing it down to the Service or using it directly on the query.
+
+```php
+use App\Http\Filters\V2\FacilityFilter;
+
+class ResourceController extends ApiController
+{
+    /**
+     * List facilities filtered by request parameters.
+     */
+    public function index(Team $workspace): FacilityCollection
+    {
+        $filters = new FacilityFilter(request());
+
+        $facilities = Facility::with(['tags', 'base'])
+            ->where('team_id', $workspace->id)
+            ->filter($filters)
+            ->get();
+
+        return new FacilityCollection($facilities);
+    }
+}
+```
+
+When the result is also cached, pass the filter instance into `cacheWithTracking`:
+
+```php
+public function getFacilities(Team $workspace, FacilityFilter $filters): FacilityCollection
+{
+    $key = 'facilities:' . $filters->getRequest()->fullUrl();
+
+    return cacheWithTracking($workspace->id, $key, function () use ($workspace, $filters) {
+        $items = Facility::with(['tags', 'base'])
+            ->where('team_id', $workspace->id)
+            ->filter($filters)
+            ->get();
+
+        return new FacilityCollection($items);
+    });
+}
+```
+
+---
+
+### 11.6 Mandatory Rules
+
+- **Every filterable Model must use `HasFilters`** — without it, `->filter()` will fail
+- **All filters live in `app/Http/Filters/V2/`** and extend `QueryFilter`
+- **Naming:** `<Entity>Filter` — e.g. `FacilityFilter`, `UserFilter`, `ScheduleFilter`
+- **Never filter inline in a Service or Controller** — all filtering logic belongs in the filter class
+- **Use `normalizeToArray()`** when a parameter can be either a comma-separated string or an array
+- **Include relationships** via an explicit `include()` method with an allowlist — never allow arbitrary `with()` from user input
+- **Filter methods are auto-dispatched** by `apply()` — the method name must exactly match the request parameter key
+
+---
+
+## 12. Code Hygiene
+
+- **No `dd()`, `dump()`, `var_dump()` in commits** — use proper logging
+- **No queries inside loops** — use eager loading with `with()`
+- **Custom Exception classes** for domain errors when applicable (e.g. `UserAlreadyActiveException`)
+- Always use curly braces for control structures, even for single-line bodies

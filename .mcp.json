@@ -1,0 +1,12 @@
+{
+    "mcpServers": {
+        "laravel-boost": {
+            "command": "bin/sail",
+            "args": [
+                "php",
+                "artisan",
+                "boost:mcp"
+            ]
+        }
+    }
+}
